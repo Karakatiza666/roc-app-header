@@ -160,3 +160,96 @@ expect PackageUrl.parse("https://github.com/o/r-0.0.0/releases/download/1.0.0/${
 
 # Settled Q9 (hash): an empty hash is NoHash
 expect PackageUrl.parse("https://example.com/1.0.0/.tar.zst") == Err(NoHash)
+
+# Design Q658 part 2 (file prefix), CLI R-DI4 and R-DI5, Design R-ID2 and R-ID5: the prefix of
+# the file name is the text before the trailing base58 run, the hash is the run, and the
+# prefix stays at the end of the URL form.
+
+## The URL of the repo `o/r` at 0.8.0 with a file name `<prefix><hash_a>.tar.zst`.
+prefixed : Str -> Str
+prefixed = |prefix| gh("0.8.0", "${prefix}${hash_a}")
+
+## True when the URL with this prefix gives the prefix, the hash `hash_a`, and a form that ends with the prefix.
+splits : Str -> Bool
+splits = |prefix| {
+	u = url(prefixed(prefix))
+	[
+		u.prefix() == prefix,
+		u.hash() == hash_a,
+		u.version() == { major: 0, minor: 8, patch: 0 },
+		u.url_form() == "github.com/o/r/releases/download/{v}/${prefix}",
+		u.group() == { form: "github.com/o/r/releases/download/{v}/${prefix}", series: "0.8" },
+	].all(|ok| ok)
+}
+
+# R-DI4, Q658: each prefix of a real asset (research/zero-hash/RESULT.md 4). A leading roc- is kept.
+expect ["signals-", "engine-", "roc-blueprint-core-", "roc-blueprint-sbom-", "default-", "wayland-", "layout-", "mermaid-", "std-", "guix-", "machine-", "nixos-", "sbom-"].all(splits)
+
+# R-DI4, Q658: a prefix as roc accepts it: any text whose last character is not base58
+expect ["roc_x_", "a.b.", "-"].all(splits)
+
+# R-DI4: a prefix can end with 0, O, I or l, the alphanumerics that are not base58
+expect ["v0", "pkgO", "xI", "tool"].all(splits)
+
+# R-DI4: the bare asset has an empty prefix
+expect splits("")
+
+# R-DI4, Q658: in zz<H>, zz ends with a base58 character, so zz joins the run and the prefix is empty
+expect {
+	u = url(prefixed("zz"))
+	u.prefix() == "" and u.hash() == "zz${hash_a}" and u.url_form() == "github.com/o/r/releases/download/{v}/"
+}
+
+# R-ID5, Q658 part 1: a prefix and the short roc text of a hash with a zero byte (43 characters)
+expect {
+	short = "3vAUWAXKSUvBxELd63BG4FjmGjgrJoHscu2GVFQTHhu"
+	u = url(gh("0.8.0", "engine-${short}"))
+	u.prefix() == "engine-" and u.hash() == short and u.hash().count_utf8_bytes() == 43
+}
+
+# R-ID5, Q658 part 1: a prefix and the short roc text of a hash with 2 zero bytes (41 characters)
+expect {
+	short = "NH5EiEz8BWQmpwjqFRaZKMPAoQ3XW4qHrvYnKRhLE"
+	u = url(gh("0.8.0", "roc_x_${short}"))
+	u.prefix() == "roc_x_" and u.hash() == short and u.hash().count_utf8_bytes() == 41
+}
+
+# R-DI4, R-DI5: the bare asset and a prefixed asset of one release are two groups (real roc-signals 0.8.0)
+expect {
+	bare = url("https://github.com/lukewilliamboswell/roc-signals/releases/download/0.8.0/G8My2GBMcF4b2bfFPXxuUgM1bCPYKD6GrmLxtxJNjZWA.tar.zst")
+	engine = url("https://github.com/lukewilliamboswell/roc-signals/releases/download/0.8.0/engine-AEVCB1CEes94BPmRU1bhqgPThmYHVZ1HUziniyVwbXLU.tar.zst")
+	[
+		bare.group() == { form: "github.com/lukewilliamboswell/roc-signals/releases/download/{v}/", series: "0.8" },
+		engine.group() == { form: "github.com/lukewilliamboswell/roc-signals/releases/download/{v}/engine-", series: "0.8" },
+		engine.hash() == "AEVCB1CEes94BPmRU1bhqgPThmYHVZ1HUziniyVwbXLU",
+		bare.version() == engine.version(),
+	].all(|ok| ok)
+}
+
+# R-DI4: the bare asset and a prefixed asset with the same hash are two groups too
+expect url(prefixed("")).group() != url(prefixed("engine-")).group()
+
+# R-DI4, RESULT.md 4 (case 22): two prefixes of one hash are two groups and one hash
+expect {
+	a = url(prefixed("engine-"))
+	b = url(prefixed("roc_x_"))
+	a.group() != b.group() and a.hash() == b.hash() and a.version() == b.version()
+}
+
+# R-DI4: one prefix in two versions of one series is one group
+expect url(gh("0.8.0", "engine-${hash_a}")).group() == url(gh("0.8.3", "engine-${hash_b}")).group()
+
+# R-DI4 (roc rule, url.zig parseUrlPath): no base58 character before .tar.zst is NoHash
+expect ["engine-", "x_0", "pkgl", "a.b."].all(|stem| PackageUrl.parse(gh("1.0.0", stem)) == Err(NoHash))
+
+# roc rule (url.zig parseUrlPath): the run can be in the prefix of the file name, and the text around it stays in the form
+expect {
+	u = url("https://example.com/o/core-1.2.3-${hash_a}.tar.zst")
+	[u.version() == { major: 1, minor: 2, patch: 3 }, u.prefix() == "core-1.2.3-", u.hash() == hash_a, u.url_form() == "example.com/o/core-{v}-"].all(|ok| ok)
+}
+
+# roc rule (url.zig parseUrlPath): a run in the tag and a run in the prefix are two runs
+expect PackageUrl.parse(gh("1.0.0", "core-1.0.0-${hash_a}")) == Err(ManyVersions)
+
+# roc rule (url.zig parseUrlPath): the run is searched before the hash only. In 1.2.3, the hash is 3 and 1.2. is no run.
+expect PackageUrl.parse("https://example.com/o/1.2.3.tar.zst") == Err(NoVersion)

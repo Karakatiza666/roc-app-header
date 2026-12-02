@@ -9,7 +9,8 @@ import pkg.PackageUrl
 # TESTING.md 4 (MVS and group key), Design 2 (group key), R-ID1, R-ID2, R-DI5: PackageUrl.parse of a
 # URL made from known parts gives the parts back. The oracle below is written from the rule
 # text only: the group is the URL minus the scheme, minus the one X.Y.Z run, minus the hash,
-# plus the series (the major, or 0.minor below 1.0). No run, two runs and 0.0.0 are errors.
+# plus the series. The file name is <prefix><hash>.tar.zst: the prefix stays in the group
+# (Design Q658, R-DI4), the hash is the trailing base58 run (the major, or 0.minor below 1.0). No run, two runs and 0.0.0 are errors.
 #
 # The words have no digit and no dot, and the text after the run starts with `-`, so the
 # URL has no other run and no run touches a digit or a dot (the design does not say what
@@ -23,6 +24,10 @@ letters = "abcdefghijklmnopqrstuvwxyz".to_utf8()
 
 word_chars : List(U8)
 word_chars = "abcdefghijklmnopqrstuvwxyz-".to_utf8()
+
+## The last character of a file prefix: never a base58 character (R-DI4).
+ends : List(U8)
+ends = "-_.0OIl".to_utf8()
 
 base58 : List(U8)
 base58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".to_utf8()
@@ -48,6 +53,8 @@ Input := {
 	patch : U64,
 	mode : U8,
 	hash : List(U8),
+	file_prefix : List(U8),
+	file_end : U8,
 }.{
 	parser_for : _
 	encoder_for : _
@@ -66,13 +73,15 @@ Input := {
 		patch: Fuzz.u64_in(0, 40),
 		mode: Fuzz.u8_in(0, 3),
 		hash: Fuzz.list(Fuzz.u8, 44),
+		file_prefix: Fuzz.list(Fuzz.u8, 6),
+		file_end: Fuzz.u8,
 	}.Fuzz
 }
 
 ## The URL, and what the rule says that parse gives for it.
 Case : {
 	url : Str,
-	want : [Good({ version : { major : U64, minor : U64, patch : U64 }, hash : Str, form : Str, series : Str }), NoVersion, ManyVersions, ZeroVersion],
+	want : [Good({ version : { major : U64, minor : U64, patch : U64 }, prefix : Str, hash : Str, form : Str, series : Str }), NoVersion, ManyVersions, ZeroVersion],
 }
 
 make : Input -> Case
@@ -85,8 +94,10 @@ make = |input| {
 	suffix = if (input.suffix.is_empty()) "" else "-${chars(letters, input.suffix)}"
 	# Always 44 characters, the length of most base58 BLAKE3 hashes (Design 2).
 	hash = chars(base58, input.hash.concat(List.repeat(57, 44)).take_first(44))
+	# Empty, or letters and `-` with a last character that is not base58 (`engine-`, `a.`, `x0`).
+	file_prefix = if (input.file_prefix.is_empty()) "" else "${chars(word_chars, input.file_prefix)}${chars(ends, [input.file_end])}"
 	join = |parts| Str.join_with(parts, "/")
-	url_of = |tag, before| "${scheme}${host}/${join(before.concat([tag]).concat(extra))}/${hash}.tar.zst"
+	url_of = |tag, before| "${scheme}${host}/${join(before.concat([tag]).concat(extra))}/${file_prefix}${hash}.tar.zst"
 	v = { major: input.major, minor: input.minor, patch: input.patch }
 	run = "${v.major.to_str()}.${v.minor.to_str()}.${v.patch.to_str()}"
 	match input.mode {
@@ -105,9 +116,9 @@ make = |input| {
 			if v == { major: 0, minor: 0, patch: 0 } {
 				{ url: url_of("${prefix}${run}${suffix}", segs), want: ZeroVersion }
 			} else {
-				form = "${host}/${join(segs.concat(["${prefix}{v}${suffix}"]).concat(extra))}/"
+				form = "${host}/${join(segs.concat(["${prefix}{v}${suffix}"]).concat(extra))}/${file_prefix}"
 				series = if (v.major >= 1) v.major.to_str() else "0.${v.minor.to_str()}"
-				{ url: url_of("${prefix}${run}${suffix}", segs), want: Good({ version: v, hash, form, series }) }
+				{ url: url_of("${prefix}${run}${suffix}", segs), want: Good({ version: v, prefix: file_prefix, hash, form, series }) }
 			}
 	}
 }
@@ -120,6 +131,7 @@ test = |input| {
 			[
 				u.to_str() == case.url,
 				u.version() == w.version,
+				u.prefix() == w.prefix,
 				u.hash() == w.hash,
 				u.url_form() == w.form,
 				u.series() == w.series,

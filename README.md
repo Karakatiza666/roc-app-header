@@ -7,7 +7,7 @@ Read and edit the header of a Roc app, package or platform, scan its `import` li
 | `Header` | `parse`, `kind`, `exposed`, `entries`, `span` | The header kind (`App`, `Package`, `Platform`), the exposed names, and each dependency entry with the byte span of the entry and of its value (end not included) |
 | `Header` | `set_value`, `add_entry`, `remove_entry` | New source text. An edit changes only the bytes of its entry. All other bytes, comments and the layout stay the same. |
 | `Imports` | `scan` | Each `import` line: `Local` or `Package(alias)`, the module name, the line |
-| `PackageUrl` | `parse`, `to_str`, `version`, `hash`, `url_form`, `series`, `group` | The one `X.Y.Z` run in the URL, the hash, and the group key |
+| `PackageUrl` | `parse`, `to_str`, `version`, `hash`, `prefix`, `url_form`, `series`, `group` | The one `X.Y.Z` run in the URL, the hash, the file prefix before the hash, and the group key |
 | `Mvs` | `select` | One URL for each group: the highest version that the build needs, or the conflicts |
 
 ## Package URL rules
@@ -16,8 +16,10 @@ Read and edit the header of a Roc app, package or platform, scan its `import` li
 | --- | --- |
 | The version is the one `X.Y.Z` run in the URL. No run, two runs, or `0.0.0` is an error. | `.../download/4.2.0/<hash>.tar.zst` is `4.2.0` |
 | The series is the major, or `0.minor` below 1.0 | `4.2.0` is `4`, `0.25.1` is `0.25` |
-| The group is the URL with no scheme, `{v}` in place of the run and no hash, plus the series | `github.com/roc-lang/unicode/releases/download/{v}/` and `4` |
-| The text around the run is part of the group | Tags `v1.2.0` and `1.2.0` give two groups |
+| The file name is `<prefix><hash>.tar.zst`. The hash is the trailing run of base58 characters before `.tar.zst`, as roc reads it. The prefix is all the text before it: empty, or its last character is not base58. | `engine-<hash>.tar.zst` has the prefix `engine-`. In `zz<hash>.tar.zst`, `zz` is part of the hash. |
+| The run is searched before the hash, the file prefix included | `.../o/core-1.2.3-<hash>.tar.zst` is `1.2.3` |
+| The group is the URL with no scheme, `{v}` in place of the run and no hash, plus the series. The prefix stays. | `github.com/roc-lang/unicode/releases/download/{v}/` and `4` |
+| The text around the run is part of the group, and so is the prefix | Tags `v1.2.0` and `1.2.0` give two groups. `<hash>.tar.zst` and `engine-<hash>.tar.zst` of one release give two groups. |
 
 `Mvs.select` errors: `Cycle`, `RootConflict`, `ContentConflict` (two hashes for one version), `VersionConflict`, `PlatformMismatch`.
 

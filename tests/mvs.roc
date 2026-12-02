@@ -303,3 +303,12 @@ expect {
 	deps = graph([(rel("a", "1.0.0"), [pf(rel("basic-cli", "0.25.0")), dep(rel("http", "1.9.0"))])])
 	error_kind(Mvs.select(root, deps)) == "version"
 }
+
+# R-DI4, R-DI5, Design Q658: the roc-signals 0.8.0 package and its engine- package of the same release are two groups, so no ContentConflict (roc passes this build)
+expect {
+	signals = "https://github.com/lukewilliamboswell/roc-signals/releases/download/0.8.0/G8My2GBMcF4b2bfFPXxuUgM1bCPYKD6GrmLxtxJNjZWA.tar.zst"
+	engine = "https://github.com/lukewilliamboswell/roc-signals/releases/download/0.8.0/engine-AEVCB1CEes94BPmRU1bhqgPThmYHVZ1HUziniyVwbXLU.tar.zst"
+	root = [dep(signals), dep(rel("a", "1.0.0"))]
+	deps = graph([(signals, [dep(engine)]), (rel("a", "1.0.0"), [dep(engine)])])
+	selected(root, deps) == Ok(Set.from_list([signals, engine, rel("a", "1.0.0")]))
+}

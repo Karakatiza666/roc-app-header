@@ -1,21 +1,25 @@
-## A package release URL: `https://<host>/<path>/<tag>/<hash>.tar.zst`.
+## A package release URL: `https://<host>/<path>/<tag>/<prefix><hash>.tar.zst`.
 ##
 ## The version is the one `X.Y.Z` run of the URL. The text around the run is
-## part of the group, so the tags `v1.2.0` and `1.2.0` give two groups.
+## part of the group, so the tags `v1.2.0` and `1.2.0` give two groups. The
+## prefix of the file name is part of the group too, so `<hash>.tar.zst` and
+## `engine-<hash>.tar.zst` of one release give two groups.
 ##
 ## | Item | Rule |
 ## | --- | --- |
-## | Where | The run is searched in all of the URL after the scheme, the host included. |
+## | Hash | The trailing run of base58 characters (`1`-`9`, `A`-`Z` and `a`-`z` with no `0`, `O`, `I`, `l`) of the last path segment before `.tar.zst`, as roc reads it. It must not be empty. Its length is not checked. |
+## | Prefix | All the text of the last path segment before the hash. It is empty, or its last character is not a base58 character: `engine-`, `roc_x_`, `a.b.`, `-`. In `zz<hash>.tar.zst`, `zz` is part of the hash. |
+## | Where | The run is searched in all of the URL after the scheme and before the hash, the host and the prefix included. |
 ## | Dotted number | A longest text of digit groups with one `.` between them: no digit and no `.digit` next to it. `1.2.3.4` and `127.0.0.1` are one dotted number with 4 parts. |
 ## | Run | A dotted number with exactly 3 parts. A letter or `-` can touch it: `v1.9.0-rc2`, `1.2.3x`, `a.1.2.3`. |
 ## | Numbers | A part is read as a number: `01.2.3` is version 1.2.3. A part above the `U64` range makes the dotted number not a run. |
-## | Hash | The text of the last path segment before `.tar.zst`. It must not be empty. Its characters are not checked. |
 PackageUrl :: {
 	text : Str,
 	form : Str,
 	major : U64,
 	minor : U64,
 	patch : U64,
+	prefix : Str,
 	hash : Str,
 }.{
 	is_eq : _
@@ -28,16 +32,16 @@ PackageUrl :: {
 	## | Error | When |
 	## | --- | --- |
 	## | `BadScheme` | The text does not start with `https://` or `http://`. A path entry such as `../util/main.roc` gives this error. |
-	## | `NoHash` | The last path segment is not `<hash>.tar.zst` with a hash that is not empty. |
+	## | `NoHash` | The last path segment does not end with `.tar.zst`, or the text before `.tar.zst` does not end with a base58 character. |
 	## | `NoVersion` | The URL has no `X.Y.Z` run. |
 	## | `ManyVersions` | The URL has two or more `X.Y.Z` runs, also when one of them is `0.0.0`. |
 	## | `ZeroVersion` | The run is `0.0.0`. |
 	parse : Str -> Try(PackageUrl, [BadScheme, NoHash, NoVersion, ManyVersions, ZeroVersion])
 	parse = |text| {
 		rest = after_scheme(text)?
-		{ hash: hash_text, cut } = hash_segment(rest)?
+		{ prefix: prefix_text, hash: hash_text, cut } = hash_segment(rest)?
 		bytes = rest.to_utf8()
-		run = match runs(bytes) {
+		run = match runs(bytes.take_first(cut)) {
 			[] => return Err(NoVersion)
 			[one] => one
 			_ => return Err(ManyVersions)
@@ -45,7 +49,7 @@ PackageUrl :: {
 		if run.major == 0 and run.minor == 0 and run.patch == 0 {
 			return Err(ZeroVersion)
 		}
-		Ok({ text, form: form_of(bytes, run, cut), major: run.major, minor: run.minor, patch: run.patch, hash: hash_text })
+		Ok({ text, form: form_of(bytes, run, cut), major: run.major, minor: run.minor, patch: run.patch, prefix: prefix_text, hash: hash_text })
 	}
 
 	## The URL text, as `parse` got it.
@@ -56,12 +60,19 @@ PackageUrl :: {
 	version : PackageUrl -> { major : U64, minor : U64, patch : U64 }
 	version = |url| { major: url.major, minor: url.minor, patch: url.patch }
 
-	## The text of the last path segment before `.tar.zst`.
+	## The trailing base58 run of the last path segment before `.tar.zst`:
+	## `AEVCB1...` for `engine-AEVCB1....tar.zst`.
 	hash : PackageUrl -> Str
 	hash = |url| url.hash
 
-	## The URL with no scheme, `{v}` in place of the run, and no hash segment:
-	## `github.com/roc-lang/unicode/releases/download/{v}/`.
+	## The text of the last path segment before the hash: `engine-` for
+	## `engine-<hash>.tar.zst`, empty for `<hash>.tar.zst`.
+	prefix : PackageUrl -> Str
+	prefix = |url| url.prefix
+
+	## The URL with no scheme, `{v}` in place of the run, and no hash. The
+	## prefix stays: `github.com/roc-lang/unicode/releases/download/{v}/` or
+	## `github.com/o/r/releases/download/{v}/engine-`.
 	url_form : PackageUrl -> Str
 	url_form = |url| url.form
 
@@ -89,26 +100,48 @@ after_scheme = |text|
 		Err(BadScheme)
 	}
 
-## The hash of the last path segment `<hash>.tar.zst`, and the byte index after the last `/`.
-hash_segment : Str -> Try({ hash : Str, cut : U64 }, [NoHash])
+## The last path segment `<prefix><hash>.tar.zst`: the prefix, the hash, and
+## the byte index of the hash in the text after the scheme.
+hash_segment : Str -> Try({ prefix : Str, hash : Str, cut : U64 }, [NoHash])
 hash_segment = |rest| match rest.split_last("/") {
-	Ok({ before, after }) if after.ends_with(".tar.zst") and after != ".tar.zst" =>
-		Ok({ hash: after.drop_suffix(".tar.zst"), cut: before.count_utf8_bytes() + 1 })
+	Ok({ before, after }) if after.ends_with(".tar.zst") => {
+		stem = after.drop_suffix(".tar.zst").to_utf8()
+		start = hash_start(stem)
+		if start == stem.len() {
+			Err(NoHash)
+		} else {
+			Ok({
+				prefix: Str.from_utf8_lossy(stem.take_first(start)),
+				hash: Str.from_utf8_lossy(stem.drop_first(start)),
+				cut: before.count_utf8_bytes() + 1 + start,
+			})
+		}
+	}
 
 	_ => Err(NoHash)
 }
 
-## The URL form: the text up to the hash segment, with `{v}` in place of the run.
-form_of : List(U8), Run, U64 -> Str
-form_of = |bytes, run, cut|
-	if run.end <= cut {
-		before = bytes.take_first(run.start)
-		after = bytes.sublist({ start: run.end, len: cut - run.end })
-		Str.from_utf8_lossy(before.concat("{v}".to_utf8()).concat(after))
-	} else {
-		# The run is in the hash segment, so the form has no `{v}`.
-		Str.from_utf8_lossy(bytes.take_first(cut))
+## The index of the first byte of the trailing base58 run.
+hash_start : List(U8) -> U64
+hash_start = |stem| {
+	var $i = stem.len()
+	while $i > 0 and is_base58(at(stem, $i - 1)) {
+		$i = $i - 1
 	}
+	$i
+}
+
+## A character of the Bitcoin base58 alphabet: no `0`, `O`, `I` or `l`.
+is_base58 : U8 -> Bool
+is_base58 = |b| [('1', '9'), ('A', 'H'), ('J', 'N'), ('P', 'Z'), ('a', 'k'), ('m', 'z')].any(|r| b >= r.0 and b <= r.1)
+
+## The URL form: the text up to the hash, with `{v}` in place of the run.
+form_of : List(U8), Run, U64 -> Str
+form_of = |bytes, run, cut| {
+	before = bytes.take_first(run.start)
+	after = bytes.sublist({ start: run.end, len: cut - run.end })
+	Str.from_utf8_lossy(before.concat("{v}".to_utf8()).concat(after))
+}
 
 is_digit : U8 -> Bool
 is_digit = |b| b >= '0' and b <= '9'
